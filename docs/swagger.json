@@ -1,0 +1,252 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Universal Delivery Management System (UDMS) API",
+    "version": "1.0.0",
+    "description": "Production-grade, general-purpose delivery management backend supporting multi-vertical logistics (e-commerce, food, grocery, parcels, documents) with internal pricing, custom dispatch ranking, state machine verification, and real-time tracking."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:5000/api/v1",
+      "description": "Local Development Server"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "StandardSuccess": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Operation completed successfully" },
+          "data": { "type": "object" },
+          "meta": { "type": "object" }
+        }
+      },
+      "StandardError": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "message": { "type": "string", "example": "Request could not be completed" },
+          "code": { "type": "string", "example": "VALIDATION_ERROR" },
+          "details": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Service Liveness Health Check",
+        "tags": ["System"],
+        "responses": {
+          "200": { "description": "Service is healthy" }
+        }
+      }
+    },
+    "/ready": {
+      "get": {
+        "summary": "Database Readiness Health Check",
+        "tags": ["System"],
+        "responses": {
+          "200": { "description": "Database is connected and ready to accept traffic" },
+          "503": { "description": "Database is unavailable" }
+        }
+      }
+    },
+    "/auth/register": {
+      "post": {
+        "summary": "Register a new user account (CUSTOMER, RIDER, MERCHANT)",
+        "tags": ["Authentication"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name", "email", "phone", "password"],
+                "properties": {
+                  "name": { "type": "string", "example": "John Doe" },
+                  "email": { "type": "string", "example": "john@example.com" },
+                  "phone": { "type": "string", "example": "+919876543210" },
+                  "password": { "type": "string", "example": "Password123!" },
+                  "role": { "type": "string", "enum": ["CUSTOMER", "RIDER", "MERCHANT"], "default": "CUSTOMER" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "User registered successfully" },
+          "409": { "description": "Email or phone already registered" }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Authenticate user and return JWT access and refresh tokens",
+        "tags": ["Authentication"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "password"],
+                "properties": {
+                  "email": { "type": "string", "example": "john@example.com" },
+                  "password": { "type": "string", "example": "Password123!" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Login successful" },
+          "401": { "description": "Invalid email or password" }
+        }
+      }
+    },
+    "/pricing/quote": {
+      "post": {
+        "summary": "Generate a server-side delivery pricing quote",
+        "security": [{ "bearerAuth": [] }],
+        "tags": ["Pricing"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["origin", "destination", "packageWeightGrams"],
+                "properties": {
+                  "origin": { "type": "array", "items": { "type": "number" }, "example": [77.2167, 28.6328] },
+                  "destination": { "type": "array", "items": { "type": "number" }, "example": [77.2295, 28.6129] },
+                  "packageWeightGrams": { "type": "number", "example": 1500 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Quote generated successfully with minor units breakdown" }
+        }
+      }
+    },
+    "/orders": {
+      "post": {
+        "summary": "Create and persist a new delivery order",
+        "security": [{ "bearerAuth": [] }],
+        "tags": ["Orders"],
+        "parameters": [
+          { "name": "Idempotency-Key", "in": "header", "schema": { "type": "string" }, "required": false }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["pickupAddress", "dropAddress", "packageDetails"],
+                "properties": {
+                  "orderType": { "type": "string", "enum": ["PARCEL", "FOOD", "GROCERY", "DOCUMENT", "ECOMMERCE"] },
+                  "pickupAddress": { "type": "object" },
+                  "dropAddress": { "type": "object" },
+                  "packageDetails": { "type": "object" },
+                  "paymentMethod": { "type": "string", "enum": ["COD", "MOCK_GATEWAY"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Order created successfully" }
+        }
+      },
+      "get": {
+        "summary": "List customer orders with status filters and pagination",
+        "security": [{ "bearerAuth": [] }],
+        "tags": ["Orders"],
+        "responses": {
+          "200": { "description": "Orders retrieved" }
+        }
+      }
+    },
+    "/orders/{id}/dispatch": {
+      "post": {
+        "summary": "Submit order to custom dispatch engine for nearby candidate ranking",
+        "security": [{ "bearerAuth": [] }],
+        "tags": ["Dispatch"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Order submitted and delivery offer created for top-ranked rider" }
+        }
+      }
+    },
+    "/deliveries/{id}/accept": {
+      "post": {
+        "summary": "Rider accepts exclusive delivery offer (concurrency-safe atomic update)",
+        "security": [{ "bearerAuth": [] }],
+        "tags": ["Dispatch"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Offer accepted and delivery assigned" },
+          "409": { "description": "Offer expired or already claimed" }
+        }
+      }
+    },
+    "/deliveries/{id}/proof-of-delivery": {
+      "post": {
+        "summary": "Verify 6-digit delivery completion OTP and close delivery",
+        "security": [{ "bearerAuth": [] }],
+        "tags": ["Deliveries"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["otp"],
+                "properties": {
+                  "otp": { "type": "string", "example": "123456" },
+                  "recipientNotes": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Delivery successfully completed and verified" }
+        }
+      }
+    },
+    "/deliveries/{id}/tracking": {
+      "get": {
+        "summary": "Retrieve real-time tracking details, latest rider GPS position, and ETA",
+        "security": [{ "bearerAuth": [] }],
+        "tags": ["Tracking"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Tracking details retrieved" }
+        }
+      }
+    },
+    "/admin/dashboard": {
+      "get": {
+        "summary": "Administrator operational dashboard and financial metrics",
+        "security": [{ "bearerAuth": [] }],
+        "tags": ["Admin"],
+        "responses": {
+          "200": { "description": "Dashboard aggregates retrieved" }
+        }
+      }
+    }
+  }
+}
