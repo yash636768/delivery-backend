@@ -92,8 +92,14 @@ const riderSchema = new mongoose.Schema(
   }
 );
 
-// Geospatial index for candidate selection
+// Geospatial and compound indexes for candidate selection and query performance
 riderSchema.index({ currentLocation: '2dsphere' });
+riderSchema.index({
+  verificationStatus: 1,
+  availabilityStatus: 1,
+  currentLocation: '2dsphere',
+  lastLocationAt: -1,
+});
 riderSchema.index({ verificationStatus: 1, availabilityStatus: 1, activeDeliveryCount: 1 });
 
 const Rider = mongoose.model('Rider', riderSchema);

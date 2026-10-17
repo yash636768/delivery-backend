@@ -1,6 +1,7 @@
 const request = require('supertest');
 const app = require('../../src/app');
 const PricingQuote = require('../../src/modules/pricing/pricingQuote.model');
+const pricingService = require('../../src/modules/pricing/pricing.service');
 const { setupTestDB, cleanTestDB, closeTestDB } = require('../fixtures/db');
 const { calculateStraightLineDistance } = require('../../src/common/utils/distance');
 
@@ -21,6 +22,8 @@ describe('Phase 3: Addresses, Pricing & Order Lifecycle Integration Tests', () =
   });
 
   beforeEach(async () => {
+    pricingService.clearConfigCache();
+
     // 1. Register main customer
     const res1 = await request(app).post('/api/v1/auth/register').send({
       name: 'Order Tester',
@@ -163,6 +166,65 @@ describe('Phase 3: Addresses, Pricing & Order Lifecycle Integration Tests', () =
 
       expect(orderRes.status).toBe(400);
       expect(orderRes.body.message).toContain('expired');
+    });
+
+    it('should prevent race condition and double-claiming the same quote concurrently', async () => {
+      const quoteRes = await request(app)
+        .post('/api/v1/pricing/quote')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({
+          origin: pickupCoords,
+          destination: dropCoords,
+          packageWeightGrams: 1000,
+        });
+
+      const quoteId = quoteRes.body.data.quote.quoteId;
+
+      const orderPayload = {
+        orderType: 'PARCEL',
+        pickupAddress: {
+          recipientName: 'Pickup Person',
+          recipientPhone: '+919999900001',
+          addressLine1: 'Connaught Place',
+          locality: 'CP',
+          city: 'New Delhi',
+          state: 'Delhi',
+          postalCode: '110001',
+          coordinates: pickupCoords,
+        },
+        dropAddress: {
+          recipientName: 'Drop Person',
+          recipientPhone: '+919999900002',
+          addressLine1: 'India Gate',
+          locality: 'India Gate',
+          city: 'New Delhi',
+          state: 'Delhi',
+          postalCode: '110001',
+          coordinates: dropCoords,
+        },
+        packageDetails: {
+          weightGrams: 1000,
+        },
+        pricingQuoteId: quoteId,
+      };
+
+      // Fire two concurrent order creation requests using the exact same quoteId
+      const [res1, res2] = await Promise.all([
+        request(app)
+          .post('/api/v1/orders')
+          .set('Authorization', `Bearer ${customerToken}`)
+          .send(orderPayload),
+        request(app)
+          .post('/api/v1/orders')
+          .set('Authorization', `Bearer ${customerToken}`)
+          .send(orderPayload),
+      ]);
+
+      const statuses = [res1.status, res2.status].sort();
+      // Exactly one request must succeed (201) and the duplicate must be rejected (400)
+      expect(statuses).toEqual([201, 400]);
+      const rejectedRes = res1.status === 400 ? res1 : res2;
+      expect(rejectedRes.body.message).toContain('already been used');
     });
   });
 

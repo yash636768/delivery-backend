@@ -8,7 +8,22 @@ const {
 const { BadRequestError, NotFoundError } = require('../../common/errors/AppError');
 
 class PricingService {
+  constructor() {
+    this._cachedConfig = null;
+    this._cacheExpiry = 0;
+    this._cacheTtlMs = 5 * 60 * 1000; // 5 minutes TTL
+  }
+
+  clearConfigCache() {
+    this._cachedConfig = null;
+    this._cacheExpiry = 0;
+  }
+
   async getOrInitConfig() {
+    if (this._cachedConfig && Date.now() < this._cacheExpiry) {
+      return this._cachedConfig;
+    }
+
     let config = await PricingConfiguration.findOne({ isActive: true });
     if (!config) {
       config = await PricingConfiguration.create({
@@ -25,6 +40,9 @@ class PricingService {
         isActive: true,
       });
     }
+
+    this._cachedConfig = config;
+    this._cacheExpiry = Date.now() + this._cacheTtlMs;
     return config;
   }
 
@@ -32,6 +50,8 @@ class PricingService {
     const config = await this.getOrInitConfig();
     Object.assign(config, updates);
     await config.save();
+    this._cachedConfig = config;
+    this._cacheExpiry = Date.now() + this._cacheTtlMs;
     return config;
   }
 
@@ -123,27 +143,43 @@ class PricingService {
   }
 
   async validateAndLockQuote(quoteId, customerId) {
-    const quote = await PricingQuote.findOne({ quoteId });
-    if (!quote) {
+    // 1. Atomic claim: find and lock as used in a single operation to prevent TOCTOU race conditions
+    const quote = await PricingQuote.findOneAndUpdate(
+      {
+        quoteId,
+        customerId,
+        isUsed: false,
+        expiresAt: { $gt: new Date() },
+      },
+      {
+        $set: { isUsed: true },
+      },
+      { new: true }
+    );
+
+    if (quote) {
+      return quote;
+    }
+
+    // 2. Fallback check for informative error reporting if atomic update didn't match
+    const existing = await PricingQuote.findOne({ quoteId });
+    if (!existing) {
       throw new NotFoundError('Pricing quote not found');
     }
 
-    if (quote.customerId.toString() !== customerId.toString()) {
+    if (existing.customerId.toString() !== customerId.toString()) {
       throw new BadRequestError('Pricing quote belongs to a different customer');
     }
 
-    if (quote.isUsed) {
+    if (existing.isUsed) {
       throw new BadRequestError('Pricing quote has already been used');
     }
 
-    if (new Date() > quote.expiresAt) {
+    if (new Date() > existing.expiresAt) {
       throw new BadRequestError('Pricing quote has expired. Please generate a new quote.');
     }
 
-    quote.isUsed = true;
-    await quote.save();
-
-    return quote;
+    throw new BadRequestError('Pricing quote could not be claimed');
   }
 }
 
